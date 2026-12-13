@@ -16,6 +16,7 @@ class Slice:
     pid: str | None
     start: int
     end: int
+    switch: bool = False
 
     @property
     def length(self) -> int:
@@ -23,7 +24,11 @@ class Slice:
 
     @property
     def idle(self) -> bool:
-        return self.pid is None
+        return self.pid is None and not self.switch
+
+    @property
+    def running(self) -> bool:
+        return self.pid is not None
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,7 @@ class ScheduleResult:
     throughput: float
     makespan: int
     context_switches: int
+    switch_time: int = 0
 
 
 @dataclass(frozen=True)
@@ -60,3 +66,11 @@ class Snapshot:
     ready: list[str]
     done: list[str]
     not_arrived: list[str]
+
+
+@dataclass(frozen=True)
+class Settings:
+    quantum: int = 2
+    switch_cost: int = 0
+    aging_interval: int = 0
+    mlfq_quanta: tuple[int, int] = (2, 4)

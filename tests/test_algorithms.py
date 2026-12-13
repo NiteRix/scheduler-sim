@@ -1,6 +1,6 @@
 import pytest
 
-from engine import Process, Slice, run, state_at
+from engine import Process, run, state_at
 
 
 def P(pid, arrival, burst, priority=0):
@@ -70,7 +70,10 @@ def test_round_robin_large_quantum_equals_fcfs():
     assert gantt(run("Round Robin", ps, quantum=100)) == gantt(run("FCFS", ps))
 
 
-@pytest.mark.parametrize("algo", ["FCFS", "SJF", "SRTF", "Priority (NP)", "Priority (P)", "Round Robin"])
+ALL = ["FCFS", "SJF", "SRTF", "Priority (NP)", "Priority (P)", "Round Robin", "MLFQ"]
+
+
+@pytest.mark.parametrize("algo", ALL)
 def test_idle_gap(algo):
     ps = [P("P1", 0, 2), P("P2", 5, 3)]
     r = run(algo, ps, quantum=2)
@@ -78,7 +81,7 @@ def test_idle_gap(algo):
     assert r.cpu_utilization == pytest.approx(5 / 8)
 
 
-@pytest.mark.parametrize("algo", ["FCFS", "SJF", "SRTF", "Priority (NP)", "Priority (P)", "Round Robin"])
+@pytest.mark.parametrize("algo", ALL)
 def test_every_process_gets_exactly_its_burst(algo):
     ps = [P("A", 0, 7, 2), P("B", 2, 4, 1), P("C", 4, 1, 3), P("D", 5, 4, 1), P("E", 20, 3, 2)]
     r = run(algo, ps, quantum=3)

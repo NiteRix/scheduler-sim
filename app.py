@@ -5,7 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from engine import ALGORITHMS, Process, ScheduleResult, run, state_at
+from engine import ALGORITHMS, Process, ScheduleResult, Settings, run, state_at
 
 st.set_page_config(page_title="CPU Scheduling Simulator", page_icon="🖥️", layout="wide")
 
@@ -14,6 +14,7 @@ PALETTE = [
     "#B279A2", "#FF9DA6", "#9D755D", "#EECA3B", "#BAB0AC",
 ]
 IDLE_COLOR = "#D9D9D9"
+SWITCH_COLOR = "#555555"
 
 SAMPLES = {
     "Mixed arrivals (SRTF textbook)": [
@@ -27,6 +28,12 @@ SAMPLES = {
     ],
     "CPU idle gap": [
         ("P1", 0, 3, 2), ("P2", 1, 2, 1), ("P3", 9, 4, 3), ("P4", 10, 2, 1),
+    ],
+    "Starvation (try aging)": [
+        ("L", 0, 3, 5), ("H1", 0, 4, 1), ("H2", 3, 4, 1), ("H3", 6, 4, 1), ("H4", 9, 4, 1), ("H5", 12, 4, 1),
+    ],
+    "MLFQ demo": [
+        ("A", 0, 10, 0), ("B", 1, 2, 0), ("C", 2, 6, 0), ("D", 8, 1, 0),
     ],
 }
 COLUMNS = ["PID", "Arrival", "Burst", "Priority"]
@@ -60,6 +67,14 @@ def color_map(pids: list[str]) -> dict[str, str]:
     return {pid: PALETTE[i % len(PALETTE)] for i, pid in enumerate(pids)}
 
 
+def slice_look(s, colors: dict[str, str]) -> tuple[str, str]:
+    if s.switch:
+        return "CS", SWITCH_COLOR
+    if s.idle:
+        return "idle", IDLE_COLOR
+    return s.pid, colors[s.pid]
+
+
 def gantt(result: ScheduleResult, colors: dict[str, str], per_process: bool, until: int | None = None) -> go.Figure:
     end_time = result.makespan if until is None else until
     fig = go.Figure()
@@ -70,15 +85,15 @@ def gantt(result: ScheduleResult, colors: dict[str, str], per_process: bool, unt
             continue
         end = min(s.end, end_time)
         boundaries.update({s.start, end})
-        label = "idle" if s.idle else s.pid
-        row = ("idle" if s.idle else s.pid) if per_process else "CPU"
+        label, color = slice_look(s, colors)
+        row = label if per_process else "CPU"
         fig.add_trace(
             go.Bar(
                 y=[row],
                 x=[end - s.start],
                 base=[s.start],
                 orientation="h",
-                marker=dict(color=IDLE_COLOR if s.idle else colors[s.pid], line=dict(color="white", width=2)),
+                marker=dict(color=color, line=dict(color="white", width=2)),
                 text=[label],
                 textposition="inside",
                 textfont=dict(size=14, color="white" if not s.idle else "#555"),
@@ -91,7 +106,8 @@ def gantt(result: ScheduleResult, colors: dict[str, str], per_process: bool, unt
     if until is not None:
         fig.add_vline(x=until, line=dict(color="#E45756", width=2, dash="dash"))
 
-    rows = len({s.pid for s in result.timeline}) if per_process else 1
+    labels = {slice_look(s, colors)[0] for s in result.timeline}
+    rows = len(labels) if per_process else 1
     fig.update_layout(
         barmode="overlay",
         height=110 + 45 * rows,
@@ -106,7 +122,7 @@ def gantt(result: ScheduleResult, colors: dict[str, str], per_process: bool, unt
         yaxis=dict(
             autorange="reversed",
             categoryorder="array",
-            categoryarray=sorted({s.pid or "idle" for s in result.timeline}, key=lambda p: (p == "idle", p)),
+            categoryarray=sorted(labels, key=lambda p: (p in ("idle", "CS"), p)),
         ),
         plot_bgcolor="rgba(0,0,0,0)",
     )
@@ -133,13 +149,14 @@ def stats_frame(result: ScheduleResult) -> pd.DataFrame:
 
 
 def metric_cards(result: ScheduleResult) -> None:
-    cols = st.columns(6)
+    cols = st.columns(7)
     cols[0].metric("Avg waiting", f"{result.avg_waiting:.2f}")
     cols[1].metric("Avg turnaround", f"{result.avg_turnaround:.2f}")
     cols[2].metric("Avg response", f"{result.avg_response:.2f}")
     cols[3].metric("CPU utilization", f"{result.cpu_utilization:.0%}")
     cols[4].metric("Throughput", f"{result.throughput:.3f}")
     cols[5].metric("Context switches", result.context_switches)
+    cols[6].metric("Time lost to switching", result.switch_time)
 
 
 def render_state(slot, result: ScheduleResult, t: int, colors: dict[str, str]) -> None:
@@ -173,6 +190,20 @@ with st.sidebar:
     speed = st.slider("Playback speed (sec per tick)", 0.05, 1.0, 0.3, 0.05)
 
     st.divider()
+    st.subheader("Phase 2")
+    switch_cost = st.number_input(
+        "Context-switch cost (time units)", min_value=0, max_value=10, value=0, step=1,
+        help="Time the CPU loses each time it moves from one process to a different one.",
+    )
+    aging_interval = st.number_input(
+        "Aging: raise priority every N units waited (0 = off)", min_value=0, max_value=50, value=0, step=1,
+        help="Applies to both Priority algorithms. Stops low-priority processes from starving.",
+    )
+    mq = st.columns(2)
+    mlfq_q0 = mq[0].number_input("MLFQ Q0 quantum", min_value=1, max_value=50, value=2, step=1)
+    mlfq_q1 = mq[1].number_input("MLFQ Q1 quantum", min_value=1, max_value=50, value=4, step=1)
+
+    st.divider()
     st.subheader("Load processes")
     sample = st.selectbox("Sample set", list(SAMPLES))
     if st.button("Load sample", width="stretch"):
@@ -184,8 +215,15 @@ with st.sidebar:
     st.divider()
     st.caption("Lower priority number = higher priority. Ties go to the running process, then earlier arrival.")
 
+settings = Settings(
+    quantum=int(quantum),
+    switch_cost=int(switch_cost),
+    aging_interval=int(aging_interval),
+    mlfq_quanta=(int(mlfq_q0), int(mlfq_q1)),
+)
+
 st.title("🖥️ CPU Scheduling Simulator")
-st.caption("FCFS · SJF · SRTF · Priority (NP / P) · Round Robin")
+st.caption("FCFS · SJF · SRTF · Priority (NP / P) · Round Robin · MLFQ  —  with aging and context-switch cost")
 
 st.subheader("Processes")
 edited = st.data_editor(
@@ -204,7 +242,7 @@ edited = st.data_editor(
 
 try:
     processes = to_processes(edited)
-    results = {name: run(name, processes, quantum) for name in ALGORITHMS}
+    results = {name: run(name, processes, settings=settings) for name in ALGORITHMS}
 except ValueError as e:
     st.error(str(e))
     st.stop()
@@ -259,6 +297,7 @@ with compare_tab:
                 "Avg response": r.avg_response,
                 "CPU util %": r.cpu_utilization * 100,
                 "Context switches": r.context_switches,
+                "Switch time": r.switch_time,
             }
             for r in results.values()
         ]
@@ -267,7 +306,7 @@ with compare_tab:
     st.subheader("Summary (best in green)")
     st.dataframe(
         summary.style.format(precision=2).highlight_min(
-            subset=["Avg waiting", "Avg turnaround", "Avg response", "Context switches"], color="#C7E9C0"
+            subset=["Avg waiting", "Avg turnaround", "Avg response", "Context switches", "Switch time"], color="#C7E9C0"
         ),
         width="stretch",
         hide_index=True,

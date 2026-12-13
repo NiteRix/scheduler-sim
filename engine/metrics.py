@@ -8,8 +8,9 @@ def merge_slices(slices: list[Slice]) -> list[Slice]:
     for s in slices:
         if s.length <= 0:
             continue
-        if merged and merged[-1].pid == s.pid and merged[-1].end == s.start:
-            merged[-1] = Slice(s.pid, merged[-1].start, s.end)
+        last = merged[-1] if merged else None
+        if last and last.pid == s.pid and last.switch == s.switch and last.end == s.start:
+            merged[-1] = Slice(s.pid, last.start, s.end, s.switch)
         else:
             merged.append(s)
     return merged
@@ -21,7 +22,7 @@ def build_result(algorithm: str, processes: list[Process], timeline: list[Slice]
     first_run: dict[str, int] = {}
     completion: dict[str, int] = {}
     for s in timeline:
-        if s.idle:
+        if not s.running:
             continue
         first_run.setdefault(s.pid, s.start)
         completion[s.pid] = s.end
@@ -45,8 +46,9 @@ def build_result(algorithm: str, processes: list[Process], timeline: list[Slice]
 
     n = len(stats)
     makespan = max(completion.values())
-    busy = sum(s.length for s in timeline if not s.idle)
-    busy_slices = [s for s in timeline if not s.idle]
+    busy_slices = [s for s in timeline if s.running]
+    busy = sum(s.length for s in busy_slices)
+    switch_time = sum(s.length for s in timeline if s.switch)
     switches = sum(1 for a, b in zip(busy_slices, busy_slices[1:]) if a.pid != b.pid)
 
     return ScheduleResult(
@@ -60,11 +62,12 @@ def build_result(algorithm: str, processes: list[Process], timeline: list[Slice]
         throughput=n / makespan if makespan else 0.0,
         makespan=makespan,
         context_switches=switches,
+        switch_time=switch_time,
     )
 
 
 def state_at(result: ScheduleResult, t: int) -> Snapshot:
-    running = next((s.pid for s in result.timeline if s.start <= t < s.end and not s.idle), None)
+    running = next((s.pid for s in result.timeline if s.start <= t < s.end and s.running), None)
     ordered = sorted(result.stats, key=lambda s: (s.arrival, s.pid))
     done = [s.pid for s in ordered if s.completion <= t]
     not_arrived = [s.pid for s in ordered if s.arrival > t]
